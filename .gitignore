@@ -1,0 +1,16 @@
+node_modules/
+.venv/
+.idea/
+__pycache__/
+*.pyc
+*.pyo
+dist/
+.env
+.env.local
+
+data/trading.db
+*.db-wal
+*.db-shm
+
+.DS_Store
+Thumbs.db
