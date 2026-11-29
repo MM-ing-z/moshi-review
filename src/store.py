@@ -262,10 +262,13 @@ class Store:
             cur = self.conn.execute(
                 """INSERT INTO patterns (name, market, timeframe, setup_desc, entry_rule,
                    stop_rule, target_rule, position_rule, invalid_rule, notes, tags,
-                   created_at, updated_at)
-                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                   stocks, vitality, leader_height, ladder_health, volume_trend,
+                   divergence, vitality_note, created_at, updated_at)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (p.name, p.market, p.timeframe, p.setup_desc, p.entry_rule, p.stop_rule,
-                 p.target_rule, p.position_rule, p.invalid_rule, p.notes, p.tags, now, now),
+                 p.target_rule, p.position_rule, p.invalid_rule, p.notes, p.tags,
+                 p.stocks, p.vitality, p.leader_height, p.ladder_health,
+                 p.volume_trend, p.divergence, p.vitality_note, now, now),
             )
             self.conn.commit()
             return cur.lastrowid
@@ -275,10 +278,12 @@ class Store:
             self.conn.execute(
                 """UPDATE patterns SET market=?, timeframe=?, setup_desc=?, entry_rule=?,
                    stop_rule=?, target_rule=?, position_rule=?, invalid_rule=?, notes=?,
-                   tags=?, updated_at=? WHERE name=?""",
+                   tags=?, stocks=?, vitality=?, leader_height=?, ladder_health=?,
+                   volume_trend=?, divergence=?, vitality_note=?, updated_at=? WHERE name=?""",
                 (p.market, p.timeframe, p.setup_desc, p.entry_rule, p.stop_rule,
                  p.target_rule, p.position_rule, p.invalid_rule, p.notes, p.tags,
-                 _now(), p.name),
+                 p.stocks, p.vitality, p.leader_height, p.ladder_health,
+                 p.volume_trend, p.divergence, p.vitality_note, _now(), p.name),
             )
             self.conn.commit()
 
@@ -565,7 +570,15 @@ class Store:
             setup_desc=d["setup_desc"], entry_rule=d["entry_rule"],
             stop_rule=d["stop_rule"], target_rule=d["target_rule"],
             position_rule=d["position_rule"], invalid_rule=d["invalid_rule"],
-            notes=d["notes"], tags=d["tags"], created_at=d["created_at"],
+            notes=d["notes"], tags=d["tags"],
+            stocks=d.get("stocks") or "",
+            vitality=d.get("vitality") or "",
+            leader_height=d.get("leader_height") or "",
+            ladder_health=d.get("ladder_health") or "",
+            volume_trend=d.get("volume_trend") or "",
+            divergence=d.get("divergence") or "",
+            vitality_note=d.get("vitality_note") or "",
+            created_at=d["created_at"],
             updated_at=d["updated_at"],
         )
 

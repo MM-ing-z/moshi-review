@@ -28,8 +28,9 @@ from report import write_daily_report, REPORT_DIR
 
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WEB_DIR = os.path.join(ROOT_DIR, "web")
-HOST = "127.0.0.1"
-PORT = 8765
+HOST = os.environ.get("MOSHI_HOST", "127.0.0.1")
+PORT = int(os.environ.get("MOSHI_PORT", "8765"))
+ACCESS_TOKEN = os.environ.get("MOSHI_TOKEN", "").strip()
 
 
 def _to_dict(obj) -> dict:
@@ -57,8 +58,93 @@ def _open_segment(segments_json: str) -> str:
     return json.dumps([keep], ensure_ascii=False)
 
 
+LOGIN_PAGE = """<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>访问口令</title>
+<style>
+* { box-sizing: border-box; }
+body { margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
+       background: #f5f6f8; font-family: -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif; }
+.card { width: 340px; padding: 32px 28px; background: #fff; border-radius: 12px;
+        box-shadow: 0 8px 28px rgba(0,0,0,.08); }
+h1 { margin: 0 0 6px; font-size: 20px; color: #1f2329; }
+p { margin: 0 0 20px; font-size: 13px; color: #8a9099; }
+input { width: 100%; height: 40px; padding: 0 12px; font-size: 14px; color: #1f2329;
+        border: 1px solid #dcdfe6; border-radius: 8px; outline: none; }
+input:focus { border-color: #3370ff; }
+button { width: 100%; height: 40px; margin-top: 14px; font-size: 14px; color: #fff;
+         background: #3370ff; border: 0; border-radius: 8px; cursor: pointer; }
+button:hover { background: #245bdb; }
+.err { margin-top: 12px; font-size: 13px; color: #e5484d; min-height: 18px; }
+</style>
+</head>
+<body>
+<div class="card">
+  <h1>交易复盘系统</h1>
+  <p>请输入访问口令</p>
+  <input id="tok" type="password" placeholder="访问口令" autocomplete="current-password">
+  <button id="go">进入</button>
+  <div class="err" id="err"></div>
+</div>
+<script>
+(function () {
+  var SET = {{TOKEN_SET}};
+  if (!SET) { location.replace('/'); return; }
+  function submit() {
+    var v = document.getElementById('tok').value.trim();
+    if (!v) { document.getElementById('err').textContent = '口令不能为空'; return; }
+    document.cookie = 'moshi_token=' + encodeURIComponent(v) + '; path=/; max-age=31536000; SameSite=Lax';
+    location.replace('/');
+  }
+  document.getElementById('go').addEventListener('click', submit);
+  document.getElementById('tok').addEventListener('keydown', function (e) {
+    if (e.key === 'Enter') submit();
+  });
+  document.getElementById('tok').focus();
+})();
+</script>
+</body>
+</html>
+"""
+
+
 class Handler(BaseHTTPRequestHandler):
     store = None
+
+    # ---------------------------------------------------------- 访问口令 ----
+    def _cookie_token(self) -> str:
+        raw = self.headers.get("Cookie", "") or ""
+        for part in raw.split(";"):
+            k, _, v = part.strip().partition("=")
+            if k == "moshi_token":
+                return v
+        return ""
+
+    def _request_token(self) -> str:
+        tok = self._cookie_token()
+        if tok:
+            return tok
+        auth = self.headers.get("Authorization", "") or ""
+        if auth.startswith("Bearer "):
+            return auth[7:].strip()
+        return ""
+
+    def _authorized(self) -> bool:
+        if not ACCESS_TOKEN:
+            return True
+        return self._request_token() == ACCESS_TOKEN
+
+    def _send_login_page(self) -> None:
+        html = LOGIN_PAGE.replace("{{TOKEN_SET}}", "1" if ACCESS_TOKEN else "0")
+        body = html.encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
 
     # ---------------------------------------------------------- 基础响应 ----
     def _send_json(self, payload, status: int = 200) -> None:
@@ -106,14 +192,33 @@ class Handler(BaseHTTPRequestHandler):
         u = urlparse(self.path)
         path, qs = u.path, parse_qs(u.query)
 
+        if not self._authorized():
+            if path == "/api/auth-check":
+                self._send_json({"ok": False}, 401)
+                return
+            if path.startswith("/api/"):
+                self._send_json({"error": "未授权，请先输入访问口令"}, 401)
+                return
+            self._send_login_page()
+            return
+        if path == "/api/auth-check":
+            self._send_json({"ok": True})
+            return
+
         if path == "/" or path == "/index.html":
             self._send_file(os.path.join(WEB_DIR, "index.html"))
             return
         if path.startswith("/static/"):
-            self._send_file(os.path.join(WEB_DIR, path[len("/static/"):]))
+            rel = os.path.normpath(path[len("/static/"):]).lstrip("\\/")
+            target = os.path.join(WEB_DIR, rel)
+            if not os.path.abspath(target).startswith(os.path.abspath(WEB_DIR) + os.sep):
+                self._send_json({"error": "forbidden"}, 403)
+                return
+            self._send_file(target)
             return
         if path.startswith("/reports/"):
-            self._send_file(os.path.join(REPORT_DIR, os.path.basename(path)))
+            target = os.path.join(REPORT_DIR, os.path.basename(path))
+            self._send_file(target)
             return
 
         if path == "/api/meta":
@@ -300,17 +405,27 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         u = urlparse(self.path)
         path = u.path
+        if not self._authorized():
+            self._send_json({"error": "未授权，请先输入访问口令"}, 401)
+            return
         try:
             data = self._read_json()
         except Exception as e:  # noqa: BLE001
             self._send_json({"error": f"bad json: {e}"}, 400)
             return
+        try:
+            self._handle_post(path, data)
+        except (ValueError, TypeError) as e:
+            self._send_json({"error": f"参数不合法: {e}"}, 400)
 
+    def _handle_post(self, path: str, data: dict) -> None:
         if path == "/api/patterns":
             p = Pattern(**{k: data.get(k, "") for k in
                            ["name", "market", "timeframe", "setup_desc", "entry_rule",
                             "stop_rule", "target_rule", "position_rule", "invalid_rule",
-                            "notes", "tags"]})
+                            "notes", "tags", "stocks", "vitality", "leader_height",
+                            "ladder_health", "volume_trend", "divergence",
+                            "vitality_note"]})
             if not p.name:
                 self._send_json({"error": "模式名称不能为空"}, 400)
                 return
@@ -370,6 +485,8 @@ class Handler(BaseHTTPRequestHandler):
                 leader_state=data.get("leader_state", ""),
                 emotion_stage=data.get("emotion_stage", ""),
                 big_loss_count=data.get("big_loss_count", ""),
+                board_ladder=data.get("board_ladder", ""),
+                limit_down_board=data.get("limit_down_board", ""),
                 prev_forecast=data.get("prev_forecast", ""),
                 today_actual=data.get("today_actual", ""),
                 verdict=data.get("verdict", ""),
@@ -492,19 +609,26 @@ class Handler(BaseHTTPRequestHandler):
     def do_DELETE(self) -> None:
         u = urlparse(self.path)
         parts = u.path.strip("/").split("/")
+        if not self._authorized():
+            self._send_json({"error": "未授权，请先输入访问口令"}, 401)
+            return
         if len(parts) == 3 and parts[0] == "api":
             kind, ident = parts[1], parts[2]
-            if kind == "trades":
-                n = self.store.delete_trade(int(ident))
-                self._send_json({"ok": True, "deleted": n})
-                return
-            if kind == "patterns":
-                n = self.store.delete_pattern(ident)
-                self._send_json({"ok": True, "deleted": n})
-                return
-            if kind == "themes":
-                n = self.store.delete_theme(int(ident))
-                self._send_json({"ok": True, "deleted": n})
+            try:
+                if kind == "trades":
+                    n = self.store.delete_trade(int(ident))
+                    self._send_json({"ok": True, "deleted": n})
+                    return
+                if kind == "patterns":
+                    n = self.store.delete_pattern(ident)
+                    self._send_json({"ok": True, "deleted": n})
+                    return
+                if kind == "themes":
+                    n = self.store.delete_theme(int(ident))
+                    self._send_json({"ok": True, "deleted": n})
+                    return
+            except ValueError:
+                self._send_json({"error": "标识必须为数字 id"}, 400)
                 return
         self._send_json({"error": "not found"}, 404)
 
@@ -529,7 +653,11 @@ class Handler(BaseHTTPRequestHandler):
 def main() -> None:
     Handler.store = Store()
     server = ThreadingHTTPServer((HOST, PORT), Handler)
-    print(f"交易模式系统已启动: http://{HOST}:{PORT}")
+    shown = HOST if HOST != "0.0.0.0" else "本机所有网卡"
+    print(f"交易模式系统已启动: http://{HOST}:{PORT}  ({shown})")
+    if HOST == "0.0.0.0":
+        print(f"局域网/Tailscale 访问: http://<本机IP>:{PORT}")
+    print("访问口令: " + ("已启用" if ACCESS_TOKEN else "未设置（仅建议本机使用）"))
     try:
         server.serve_forever()
     except KeyboardInterrupt:
