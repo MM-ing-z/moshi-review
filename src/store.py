@@ -81,6 +81,21 @@ class Store:
                 emotion        TEXT,
                 grade          TEXT,
                 lessons        TEXT,
+                sh_index       TEXT,
+                sz_index       TEXT,
+                cyb_index      TEXT,
+                kc50_index     TEXT,
+                turnover       TEXT,
+                turnover_change TEXT,
+                up_count       TEXT,
+                down_count     TEXT,
+                limit_up       TEXT,
+                limit_down     TEXT,
+                style          TEXT,
+                leading_sectors TEXT,
+                lagging_sectors TEXT,
+                phase_note     TEXT,
+                raw_text       TEXT,
                 move_direction TEXT,
                 driver         TEXT,
                 catalyst       TEXT,
@@ -190,6 +205,13 @@ class Store:
         """对旧库做增量迁移，保证新字段存在。"""
         with self._lock:
             cols = [r[1] for r in self.conn.execute("PRAGMA table_info(reviews)").fetchall()]
+            for col in ("sh_index", "sz_index", "cyb_index", "kc50_index",
+                        "turnover", "turnover_change", "up_count", "down_count",
+                        "limit_up", "limit_down", "style", "leading_sectors",
+                        "lagging_sectors", "phase_note", "raw_text"):
+                if col not in cols:
+                    self.conn.execute(
+                        f"ALTER TABLE reviews ADD COLUMN {col} TEXT DEFAULT ''")
             if "completed" not in cols:
                 self.conn.execute(
                     "ALTER TABLE reviews ADD COLUMN completed INTEGER DEFAULT 0")
@@ -357,7 +379,11 @@ class Store:
         with self._lock:
             cur = self.conn.execute(
                 """INSERT INTO reviews (trade_date, market_context, plan, execution,
-                   deviation, emotion, grade, lessons, move_direction, driver, catalyst,
+                   deviation, emotion, grade, lessons,
+                   sh_index, sz_index, cyb_index, kc50_index,
+                   turnover, turnover_change, up_count, down_count, limit_up, limit_down,
+                   style, leading_sectors, lagging_sectors, phase_note, raw_text,
+                   move_direction, driver, catalyst,
                    root_cause, sustainability, cycle_phase, is_retreat,
                    max_board, board_count, broken_rate, limit_up_premium, leader_state,
                    emotion_stage, big_loss_count, board_ladder, limit_down_board,
@@ -366,9 +392,14 @@ class Store:
                    next_abandon_rule, next_risk, next_position_plan,
                    total_position, available_cash, holdings, completed,
                    created_at, updated_at)
-                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (r.trade_date, r.market_context, r.plan, r.execution, r.deviation,
-                 r.emotion, r.grade, r.lessons, r.move_direction, r.driver, r.catalyst,
+                 r.emotion, r.grade, r.lessons,
+                 r.sh_index, r.sz_index, r.cyb_index, r.kc50_index,
+                 r.turnover, r.turnover_change, r.up_count, r.down_count,
+                 r.limit_up, r.limit_down,
+                 r.style, r.leading_sectors, r.lagging_sectors, r.phase_note, r.raw_text,
+                 r.move_direction, r.driver, r.catalyst,
                  r.root_cause, r.sustainability, r.cycle_phase, int(r.is_retreat),
                  r.max_board, r.board_count, r.broken_rate, r.limit_up_premium,
                  r.leader_state, r.emotion_stage, r.big_loss_count,
@@ -386,7 +417,12 @@ class Store:
         with self._lock:
             self.conn.execute(
                 """UPDATE reviews SET market_context=?, plan=?, execution=?, deviation=?,
-                   emotion=?, grade=?, lessons=?, move_direction=?, driver=?, catalyst=?,
+                   emotion=?, grade=?, lessons=?,
+                   sh_index=?, sz_index=?, cyb_index=?, kc50_index=?,
+                   turnover=?, turnover_change=?, up_count=?, down_count=?,
+                   limit_up=?, limit_down=?,
+                   style=?, leading_sectors=?, lagging_sectors=?, phase_note=?, raw_text=?,
+                   move_direction=?, driver=?, catalyst=?,
                    root_cause=?, sustainability=?, cycle_phase=?, is_retreat=?,
                    max_board=?, board_count=?, broken_rate=?, limit_up_premium=?,
                    leader_state=?, emotion_stage=?, big_loss_count=?,
@@ -397,7 +433,12 @@ class Store:
                    total_position=?, available_cash=?, holdings=?,
                    completed=?, updated_at=? WHERE trade_date=?""",
                 (r.market_context, r.plan, r.execution, r.deviation, r.emotion, r.grade,
-                 r.lessons, r.move_direction, r.driver, r.catalyst, r.root_cause,
+                 r.lessons,
+                 r.sh_index, r.sz_index, r.cyb_index, r.kc50_index,
+                 r.turnover, r.turnover_change, r.up_count, r.down_count,
+                 r.limit_up, r.limit_down,
+                 r.style, r.leading_sectors, r.lagging_sectors, r.phase_note, r.raw_text,
+                 r.move_direction, r.driver, r.catalyst, r.root_cause,
                  r.sustainability, r.cycle_phase, int(r.is_retreat),
                  r.max_board, r.board_count, r.broken_rate, r.limit_up_premium,
                  r.leader_state, r.emotion_stage, r.big_loss_count,
@@ -430,6 +471,15 @@ class Store:
         with self._lock:
             rows = self.conn.execute(
                 "SELECT * FROM reviews ORDER BY trade_date DESC LIMIT ?", (limit,)
+            ).fetchall()
+        return [self._row_to_review(r) for r in rows]
+
+    def list_reviews_between(self, start: str, end: str) -> List[Review]:
+        with self._lock:
+            rows = self.conn.execute(
+                """SELECT * FROM reviews WHERE trade_date >= ? AND trade_date <= ?
+                   ORDER BY trade_date ASC""",
+                (start, end),
             ).fetchall()
         return [self._row_to_review(r) for r in rows]
 
@@ -542,6 +592,15 @@ class Store:
             ).fetchall()
         return [self._row_to_snapshot(r) for r in rows]
 
+    def list_snapshots_between(self, start: str, end: str) -> List[MarketSnapshot]:
+        with self._lock:
+            rows = self.conn.execute(
+                """SELECT * FROM market_snapshots WHERE trade_date >= ? AND trade_date <= ?
+                   ORDER BY trade_date ASC""",
+                (start, end),
+            ).fetchall()
+        return [self._row_to_snapshot(r) for r in rows]
+
     # ------------------------------------------------------------ 统计 ----
     def stats_by_pattern(self) -> List[dict]:
         """按模式统计交易表现：笔数、胜率、总盈亏、平均盈亏比例。"""
@@ -600,6 +659,20 @@ class Store:
             id=d["id"], trade_date=d["trade_date"], market_context=d["market_context"],
             plan=d["plan"], execution=d["execution"], deviation=d["deviation"],
             emotion=d["emotion"], grade=d["grade"], lessons=d["lessons"],
+            sh_index=d.get("sh_index") or "", sz_index=d.get("sz_index") or "",
+            cyb_index=d.get("cyb_index") or "",
+            kc50_index=d.get("kc50_index") or "",
+            turnover=d.get("turnover") or "",
+            turnover_change=d.get("turnover_change") or "",
+            up_count=d.get("up_count") or "",
+            down_count=d.get("down_count") or "",
+            limit_up=d.get("limit_up") or "",
+            limit_down=d.get("limit_down") or "",
+            style=d.get("style") or "",
+            leading_sectors=d.get("leading_sectors") or "",
+            lagging_sectors=d.get("lagging_sectors") or "",
+            phase_note=d.get("phase_note") or "",
+            raw_text=d.get("raw_text") or "",
             move_direction=d["move_direction"] or "", driver=d["driver"] or "",
             catalyst=d["catalyst"] or "", root_cause=d["root_cause"] or "",
             sustainability=d["sustainability"] or "", cycle_phase=d["cycle_phase"] or "",

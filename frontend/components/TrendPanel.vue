@@ -213,12 +213,41 @@ function rangeText(seg) {
   return `${from} ~ ${to}`;
 }
 
+function parseDate(s) {
+  if (!s) return null;
+  const d = new Date(`${s}T00:00:00`);
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
+function isWeekend(d) {
+  const w = d.getDay();
+  return w === 0 || w === 6;
+}
+
+function tradeDaysBetween(from, to) {
+  const a = parseDate(from);
+  if (!a) return 0;
+  const b = parseDate(to) || parseDate(todayStr());
+  if (!b) return 0;
+  if (b < a) return 0;
+  let n = 0;
+  const cur = new Date(a.getTime());
+  while (cur <= b) {
+    if (!isWeekend(cur)) n += 1;
+    cur.setDate(cur.getDate() + 1);
+  }
+  return n;
+}
+
+function todayStr() {
+  const d = new Date();
+  const p = (v) => String(v).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+
 function dayDiff(from, to) {
   if (!from) return 0;
-  const a = new Date(`${from}T00:00:00`);
-  const b = to ? new Date(`${to}T00:00:00`) : new Date();
-  if (Number.isNaN(a.getTime()) || Number.isNaN(b.getTime())) return 0;
-  return Math.max(0, Math.round((b - a) / 86400000));
+  return tradeDaysBetween(from, to);
 }
 
 function monthDiff(from, to) {
@@ -245,7 +274,7 @@ function durationOf(key, seg) {
   }
   if (key === 'week') {
     const d = dayDiff(seg.from, seg.to);
-    const w = Math.floor(d / 7);
+    const w = Math.floor((d - 1) / 5);
     return w > 0 ? `${w} 周` : `${d} 天`;
   }
   const d = dayDiff(seg.from, seg.to);

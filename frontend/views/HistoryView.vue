@@ -7,28 +7,40 @@ import { ENV_COLOR, LIFECYCLE_COLOR } from '../constants/theme.js';
 const history = ref([]);
 const themes = ref([]);
 const loading = ref(false);
-const rangeDays = ref(30);
+const rangeDays = ref(10);
+const customRange = ref(null);
 const picked = ref('');
 
 async function load() {
   loading.value = true;
   try {
     const [h, t] = await Promise.all([
-      api.get(`/api/history?limit=${rangeDays.value}`),
+      customRange.value
+        ? api.get(`/api/history?start=${customRange.value[0]}&end=${customRange.value[1]}`)
+        : api.get(`/api/history?limit=${rangeDays.value}`),
       api.get('/api/themes'),
     ]);
     history.value = h || [];
     themes.value = t || [];
-    if (!picked.value && history.value.length) picked.value = history.value[0].trade_date;
+    if (!history.value.some((d) => d.trade_date === picked.value)) {
+      picked.value = history.value.length ? history.value[0].trade_date : '';
+    }
   } finally {
     loading.value = false;
   }
 }
 
 watch(rangeDays, () => {
+  customRange.value = null;
   picked.value = '';
   load();
 });
+
+function onCustomRange(v) {
+  customRange.value = v && v.length === 2 ? v : null;
+  picked.value = '';
+  load();
+}
 
 onMounted(load);
 
@@ -145,6 +157,115 @@ const trendLevels = computed(() => {
     seg: openSegment(d[`trend_${lv}_segments`]),
   }));
 });
+
+const volDays = computed(() =>
+  validDays.value.filter((d) => Number(d.turnover) > 0)
+);
+
+const volMax = computed(() =>
+  Math.max(1, ...volDays.value.map((d) => Number(d.turnover) || 0))
+);
+
+const volAvg = computed(() => {
+  if (!volDays.value.length) return 0;
+  const sum = volDays.value.reduce((a, d) => a + (Number(d.turnover) || 0), 0);
+  return Math.round(sum / volDays.value.length);
+});
+
+function volHeight(v) {
+  return `${Math.max(2, ((Number(v) || 0) / volMax.value) * 100)}%`;
+}
+
+function splitSectors(s) {
+  return (s || '').split(/[、,，;；\s]+/).filter(Boolean);
+}
+
+const volTrend = computed(() => {
+  const list = volDays.value;
+  if (list.length < 2) return null;
+  const recent = Number(list[list.length - 1].turnover) || 0;
+  const prev = list.slice(0, -1);
+  const prevAvg = prev.reduce((a, d) => a + (Number(d.turnover) || 0), 0) / prev.length;
+  if (!prevAvg) return null;
+  const pct = ((recent - prevAvg) / prevAvg) * 100;
+  let label = '持平';
+  let cls = 'flat';
+  if (pct > 8) {
+    label = '放量';
+    cls = 'up';
+  } else if (pct < -8) {
+    label = '缩量';
+    cls = 'down';
+  }
+  const tip = pct > 8
+    ? '成交额较近期均量明显放大，资金活跃度提升'
+    : pct < -8 ? '成交额低于近期均量，市场交投低迷，注意缩量下的弱势' : '成交额与近期均量接近，量能平稳';
+  return { pct: pct.toFixed(1), label, cls, tip, prevAvg: Math.round(prevAvg) };
+});
+
+const heatThemes = computed(() => {
+  const rows = new Map();
+  validDays.value.forEach((d) => {
+    splitSectors(d.leading_sectors).forEach((n) => {
+      if (!rows.has(n)) rows.set(n, { name: n, cells: [], leadCount: 0, lagCount: 0 });
+      const r = rows.get(n);
+      r.leadCount += 1;
+      r.cells.push({ date: d.trade_date, type: 'lead' });
+    });
+    splitSectors(d.lagging_sectors).forEach((n) => {
+      if (!rows.has(n)) rows.set(n, { name: n, cells: [], leadCount: 0, lagCount: 0 });
+      const r = rows.get(n);
+      r.lagCount += 1;
+      r.cells.push({ date: d.trade_date, type: 'lag' });
+    });
+  });
+  const cellMap = new Map();
+  rows.forEach((r) => {
+    r.cellMap = {};
+    r.cells.forEach((c) => { r.cellMap[c.date] = c.type; });
+    cellMap.set(r.name, r);
+  });
+  return [...rows.values()]
+    .map((r) => ({ ...r, total: r.leadCount + r.lagCount }))
+    .sort((a, b) => b.total - a.total)
+    .slice(0, 15);
+});
+
+const heatDates = computed(() => validDays.value.map((d) => d.trade_date));
+
+function heatCell(name, date) {
+  const r = heatThemes.value.find((t) => t.name === name);
+  return r ? r.cellMap[date] || null : null;
+}
+
+function heatStyle(type) {
+  if (type === 'lead') return { background: 'rgba(225, 59, 59, .82)' };
+  if (type === 'lag') return { background: 'rgba(34, 160, 90, .82)' };
+  return { background: '#f1f5f9' };
+}
+
+function streakOf(r) {
+  const dates = heatDates.value;
+  let best = 0;
+  let cur = 0;
+  for (let i = 0; i < dates.length; i += 1) {
+    const t = r.cellMap[dates[i]];
+    if (t === 'lead') {
+      cur += 1;
+      best = Math.max(best, cur);
+    } else {
+      cur = 0;
+    }
+  }
+  return best;
+}
+
+const weakThemes = computed(() =>
+  [...heatThemes.value]
+    .filter((r) => r.lagCount >= 2 && r.lagCount >= r.leadCount)
+    .sort((a, b) => b.lagCount - a.lagCount)
+    .slice(0, 6)
+);
 </script>
 
 <template>
@@ -153,12 +274,19 @@ const trendLevels = computed(() => {
       <span class="page-title">历史复盘</span>
       <span class="page-tip">把过去每一天的大盘、题材、复盘结论摊开看，规律才看得见</span>
       <div class="range-box">
-        <span class="range-label">回看天数</span>
+        <span class="range-label">回看区间</span>
         <el-radio-group v-model="rangeDays" size="small">
+          <el-radio-button :value="5">近 5 天</el-radio-button>
           <el-radio-button :value="10">近 10 天</el-radio-button>
           <el-radio-button :value="30">近 30 天</el-radio-button>
           <el-radio-button :value="90">近 90 天</el-radio-button>
         </el-radio-group>
+        <el-date-picker
+          :model-value="customRange" size="small" type="daterange"
+          value-format="YYYY-MM-DD" range-separator="至"
+          start-placeholder="自定义开始" end-placeholder="结束"
+          style="width: 250px" @update:model-value="onCustomRange"
+        />
       </div>
     </div>
 
@@ -174,6 +302,16 @@ const trendLevels = computed(() => {
           <div class="sec-head">
             <span class="sec-title">大盘时间轴</span>
             <span class="sec-sub">共 {{ validDays.length }} 个交易日 · 红涨绿跌 · 柱高代表涨跌幅</span>
+            <el-select
+              v-model="picked" size="small" class="date-pick"
+              placeholder="选择交易日" style="width: 170px"
+            >
+              <el-option
+                v-for="d in days" :key="d.trade_date"
+                :value="d.trade_date"
+                :label="`${d.trade_date} ${weekdayCN(d.trade_date)}`"
+              />
+            </el-select>
             <div class="sec-legend">
               <span v-for="(c, e) in ENV_COLOR" :key="e" class="lg-item">
                 <span class="lg-dot" :style="{ background: c }"></span>{{ e }}
@@ -231,6 +369,58 @@ const trendLevels = computed(() => {
             <span class="an-item"><span class="bar-demo cyb"></span>创业板</span>
             <span class="an-item"><span class="lu-up">↑</span>涨停 / <span class="lu-down">↓</span>跌停</span>
             <span class="an-item">点击柱子查看当日详情</span>
+          </div>
+        </div>
+      </el-card>
+
+      <el-card shadow="never" class="section-card">
+        <template #header>
+          <div class="sec-head">
+            <span class="sec-title">成交量横向对比</span>
+            <span class="sec-sub">区间内每日成交额对比，判断放量 / 缩量 / 持平</span>
+            <el-tag
+              v-if="volTrend" size="small" round
+              :type="volTrend.cls === 'up' ? 'danger' : volTrend.cls === 'down' ? 'success' : 'info'"
+              class="date-pick"
+            >
+              最新 {{ volTrend.label }} {{ volTrend.pct }}%
+            </el-tag>
+          </div>
+        </template>
+
+        <div v-if="!volDays.length" class="empty-tip">区间内还没有成交额数据</div>
+
+        <div v-else>
+          <div v-if="volTrend" class="vol-hint" :class="volTrend.cls">
+            <span class="vh-tag">{{ volTrend.label }}</span>
+            <span class="vh-txt">{{ volTrend.tip }}</span>
+            <span class="vh-num">
+              最新 {{ (Number(volDays[volDays.length - 1].turnover) / 10000).toFixed(2) }} 万亿
+              · 前期均 {{ (volTrend.prevAvg / 10000).toFixed(2) }} 万亿
+            </span>
+          </div>
+
+          <div class="vol-wrap">
+            <div class="vol-axis">
+              <div v-for="d in volDays" :key="d.trade_date" class="vol-col">
+                <div class="vol-bar-zone">
+                  <span class="vol-val">{{ (Number(d.turnover) / 10000).toFixed(1) }}</span>
+                  <div
+                    class="vol-bar"
+                    :class="Number(d.turnover_change) >= 0 ? 'vup' : 'vdown'"
+                    :style="{ height: volHeight(d.turnover) }"
+                  ></div>
+                </div>
+                <div class="vol-date">{{ d.trade_date.slice(5) }}</div>
+                <div class="vol-chg" :class="Number(d.turnover_change) >= 0 ? 'up' : 'down'">
+                  {{ Number(d.turnover_change) >= 0 ? '放量' : '缩量' }}
+                  {{ Math.abs(Number(d.turnover_change) || 0) }}亿
+                </div>
+              </div>
+            </div>
+            <div class="vol-avg-line">
+              <span>区间均量 {{ (volAvg / 10000).toFixed(2) }} 万亿</span>
+            </div>
           </div>
         </div>
       </el-card>
@@ -410,6 +600,60 @@ const trendLevels = computed(() => {
       <el-card shadow="never" class="section-card">
         <template #header>
           <div class="sec-head">
+            <span class="sec-title">题材热度图</span>
+            <span class="sec-sub">横轴日期 · 纵轴题材 · 红块连续上榜代表持续火热，绿块连续走弱要规避</span>
+            <div class="sec-legend">
+              <span class="lg-item">
+                <span class="lg-dot" style="background: rgba(225,59,59,.82)"></span>领涨
+              </span>
+              <span class="lg-item">
+                <span class="lg-dot" style="background: rgba(34,160,90,.82)"></span>领跌
+              </span>
+            </div>
+          </div>
+        </template>
+
+        <div v-if="!heatThemes.length" class="empty-tip">
+          区间内还没有领涨领跌板块记录，去复盘日志的「大盘情绪」里录入
+        </div>
+
+        <div v-else class="heat-wrap">
+          <div class="heat-grid" :style="{ gridTemplateColumns: `96px repeat(${heatDates.length}, 28px)` }">
+            <div class="heat-corner"></div>
+            <div
+              v-for="d in heatDates" :key="`h-${d}`" class="heat-dhead"
+              :class="{ active: d === picked }"
+            >{{ d.slice(5) }}</div>
+
+            <template v-for="r in heatThemes" :key="r.name">
+              <div class="heat-name" :title="`${r.name} · 领涨${r.leadCount}次 · 领跌${r.lagCount}次`">
+                <span>{{ r.name }}</span>
+                <span v-if="streakOf(r) >= 2" class="heat-streak">连{{ streakOf(r) }}</span>
+              </div>
+              <div
+                v-for="d in heatDates" :key="`${r.name}-${d}`"
+                class="heat-cell" :style="heatStyle(heatCell(r.name, d))"
+                :title="`${r.name} · ${d} · ${heatCell(r.name, d) === 'lead' ? '领涨' : heatCell(r.name, d) === 'lag' ? '领跌' : '未上榜'}`"
+              ></div>
+            </template>
+          </div>
+        </div>
+
+        <div v-if="weakThemes.length" class="weak-box">
+          <span class="weak-title">持续走弱 · 注意规避</span>
+          <div class="weak-list">
+            <el-tag
+              v-for="r in weakThemes" :key="r.name" size="small" round type="success" effect="plain"
+            >
+              {{ r.name }} 领跌 {{ r.lagCount }} 次
+            </el-tag>
+          </div>
+        </div>
+      </el-card>
+
+      <el-card shadow="never" class="section-card">
+        <template #header>
+          <div class="sec-head">
             <span class="sec-title">题材走势脉络</span>
             <span class="sec-sub">
               进行中 {{ activeThemes.length }} 条 · 已完结 {{ endedThemes.length }} 条
@@ -500,7 +744,8 @@ const trendLevels = computed(() => {
 .sec-head { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
 .sec-title { font-size: 15px; font-weight: 600; }
 .sec-sub { font-size: 12px; color: var(--muted); }
-.sec-legend { margin-left: auto; display: flex; gap: 12px; flex-wrap: wrap; }
+.sec-legend { display: flex; gap: 12px; flex-wrap: wrap; }
+.date-pick { margin-left: auto; }
 .lg-item { font-size: 11px; color: var(--muted); display: inline-flex; align-items: center; gap: 4px; }
 .lg-dot { width: 8px; height: 8px; border-radius: 50%; }
 .empty-tip { font-size: 12.5px; color: var(--muted); padding: 8px 0; }
@@ -605,4 +850,41 @@ const trendLevels = computed(() => {
 .sr-fill.up { background: #f56c6c; }
 .sr-fill.down { background: #22c55e; }
 .sr-cnt { position: absolute; right: 6px; top: 0; font-size: 10px; color: #475569; line-height: 13px; }
+
+.vol-hint { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; padding: 8px 12px; border-radius: 8px; font-size: 12.5px; flex-wrap: wrap; }
+.vol-hint.up { background: #fff1f0; }
+.vol-hint.down { background: #f0fbf4; }
+.vol-hint.flat { background: #f4f6fa; }
+.vh-tag { font-weight: 600; padding: 1px 8px; border-radius: 10px; color: #fff; }
+.vol-hint.up .vh-tag { background: #f56c6c; }
+.vol-hint.down .vh-tag { background: #22c55e; }
+.vol-hint.flat .vh-tag { background: #94a3b8; }
+.vh-txt { color: #334155; }
+.vh-num { margin-left: auto; color: #64748b; font-size: 11.5px; }
+
+.vol-wrap { overflow-x: auto; padding-top: 6px; }
+.vol-axis { display: flex; gap: 10px; align-items: flex-end; min-height: 170px; }
+.vol-col { display: flex; flex-direction: column; align-items: center; gap: 4px; min-width: 44px; }
+.vol-bar-zone { height: 120px; display: flex; flex-direction: column; justify-content: flex-end; align-items: center; }
+.vol-val { font-size: 10px; color: #64748b; margin-bottom: 2px; }
+.vol-bar { width: 22px; border-radius: 3px 3px 0 0; }
+.vol-bar.vup { background: linear-gradient(180deg, #f87171, #ef4444); }
+.vol-bar.vdown { background: linear-gradient(180deg, #4ade80, #22c55e); }
+.vol-date { font-size: 10.5px; color: #64748b; }
+.vol-chg { font-size: 10px; }
+.vol-chg.up { color: #dc2626; }
+.vol-chg.down { color: #16a34a; }
+.vol-avg-line { margin-top: 8px; font-size: 11.5px; color: #64748b; border-top: 1px dashed #cbd5e1; padding-top: 6px; }
+
+.heat-wrap { overflow-x: auto; padding-bottom: 6px; }
+.heat-grid { display: grid; gap: 2px; align-items: center; width: max-content; grid-auto-flow: row; }
+.heat-dhead { font-size: 10px; color: #64748b; text-align: center; }
+.heat-dhead.active { color: #2563eb; font-weight: 700; }
+.heat-name { font-size: 11.5px; color: #334155; display: flex; align-items: center; gap: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.heat-streak { font-size: 9.5px; color: #fff; background: #ef4444; border-radius: 8px; padding: 0 5px; line-height: 14px; }
+.heat-cell { height: 20px; border-radius: 3px; }
+.weak-box { margin-top: 12px; padding-top: 10px; border-top: 1px dashed #e2e8f0; }
+.weak-title { font-size: 12px; color: #16a34a; font-weight: 600; margin-right: 10px; }
+.weak-list { display: inline-flex; gap: 8px; flex-wrap: wrap; }
+
 </style>

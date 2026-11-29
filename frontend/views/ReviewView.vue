@@ -18,7 +18,6 @@ defineProps({
 const tradeDate = ref(today());
 const activeSub = ref('market');
 const completed = ref(false);
-const reviewList = ref([]);
 const loading = ref(false);
 const saving = ref(false);
 const dirty = ref(false);
@@ -60,6 +59,21 @@ function emptyForm() {
     emotion: '冷静',
     grade: 'B 良好',
     lessons: '',
+    sh_index: '',
+    sz_index: '',
+    cyb_index: '',
+    kc50_index: '',
+    turnover: '',
+    turnover_change: '',
+    up_count: '',
+    down_count: '',
+    limit_up: '',
+    limit_down: '',
+    style: '',
+    leading_sectors: '',
+    lagging_sectors: '',
+    phase_note: '',
+    raw_text: '',
     move_direction: '',
     driver: '',
     catalyst: '',
@@ -143,7 +157,6 @@ async function loadReview() {
     ]);
     form.value = Object.assign(emptyForm(), r || {});
     completed.value = !!r?.completed;
-
     const prev = await api.get(`/api/prev-review?before=${tradeDate.value}`);
     prevPlan.value = prev && prev.trade_date ? prev : null;
 
@@ -155,30 +168,39 @@ async function loadReview() {
     }
     const hasTrend = ['month', 'week', 'day'].some((lv) => snap[`trend_${lv}_segments`]);
     if (!s?.trade_date && !hasTrend) {
-      const prev = await api.get(`/api/latest-trend?before=${tradeDate.value}`);
+      const prevTrend = await api.get(`/api/latest-trend?before=${tradeDate.value}`);
       for (const lv of ['month', 'week', 'day']) {
-        const seg = prev?.[`trend_${lv}_segments`];
+        const seg = prevTrend?.[`trend_${lv}_segments`];
         if (seg) snap[`trend_${lv}_segments`] = seg;
       }
     }
     snapshot.value = snap;
+  } catch (err) {
+    ElMessage.error(`加载 ${tradeDate.value} 复盘失败：${err.message || err}`);
   } finally {
     loading.value = false;
   }
 }
 
-async function loadList() {
-  reviewList.value = (await api.get('/api/reviews')) || [];
-}
-
-function pickDate(row) {
-  tradeDate.value = row.trade_date;
-}
-
 async function saveSnapshot() {
   const res = await api.post('/api/snapshot', {
     trade_date: tradeDate.value,
-    ...snapshot.value,
+    market_phase: snapshot.value.market_phase || '',
+    trend_month: snapshot.value.trend_month || '',
+    trend_week: snapshot.value.trend_week || '',
+    trend_day: snapshot.value.trend_day || '',
+    trend_month_from: snapshot.value.trend_month_from || '',
+    trend_week_from: snapshot.value.trend_week_from || '',
+    trend_day_from: snapshot.value.trend_day_from || '',
+    trend_month_note: snapshot.value.trend_month_note || '',
+    trend_week_note: snapshot.value.trend_week_note || '',
+    trend_day_note: snapshot.value.trend_day_note || '',
+    trend_month_stage: snapshot.value.trend_month_stage || '',
+    trend_week_stage: snapshot.value.trend_week_stage || '',
+    trend_day_stage: snapshot.value.trend_day_stage || '',
+    trend_month_segments: snapshot.value.trend_month_segments || '',
+    trend_week_segments: snapshot.value.trend_week_segments || '',
+    trend_day_segments: snapshot.value.trend_day_segments || '',
   });
   if (res.error) throw new Error(res.error);
 }
@@ -204,7 +226,8 @@ async function saveReview() {
     dirty.value = false;
     lastSavedAt.value = hhmmNow();
     ElMessage.success(res.updated ? '已更新复盘' : '已保存复盘');
-    loadList();
+  } catch (err) {
+    ElMessage.error(`保存失败：${err.message || err}`);
   } finally {
     saving.value = false;
   }
@@ -238,7 +261,6 @@ onMounted(() => {
     nowDate.value = new Date();
   }, 1000);
   loadReview();
-  loadList();
 });
 
 onUnmounted(() => {
@@ -326,35 +348,6 @@ onUnmounted(() => {
       </div>
     </el-card>
 
-    <section class="list-section">
-      <h3 class="section-title">最近复盘</h3>
-      <el-empty v-if="!reviewList.length" description="暂无复盘记录" :image-size="70" />
-      <div v-else class="review-list">
-        <el-card
-          v-for="row in reviewList"
-          :key="row.id || row.trade_date"
-          shadow="hover"
-          class="review-row"
-          @click="pickDate(row)"
-        >
-          <div class="row-inner">
-            <span class="row-date">
-              {{ row.trade_date }}
-              <span class="row-weekday">{{ weekdayCN(row.trade_date) }}</span>
-            </span>
-            <el-tag :type="row.completed ? 'success' : 'info'" size="small" round>
-              {{ row.completed ? '已完成' : '未完成' }}
-            </el-tag>
-            <el-tag type="warning" size="small" round>{{ row.grade }}</el-tag>
-            <el-tag size="small" round effect="plain">{{ row.emotion }}</el-tag>
-            <span class="row-exp">
-              {{ [row.move_direction, row.root_cause].filter(Boolean).join(' · ')
-                 || row.lessons || row.market_context || '—' }}
-            </span>
-          </div>
-        </el-card>
-      </div>
-    </section>
   </div>
 </template>
 
@@ -419,21 +412,4 @@ onUnmounted(() => {
   margin-right: auto;
 }
 .save-tip { font-size: 12px; color: var(--muted); }
-
-.list-section { margin-top: 6px; }
-.section-title { font-size: 15px; margin: 0 0 12px; color: var(--text); }
-.review-list { display: flex; flex-direction: column; gap: 10px; }
-.review-row { cursor: pointer; }
-.review-row :deep(.el-card__body) { padding: 12px 18px; }
-.row-inner { display: flex; align-items: center; gap: 12px; }
-.row-date { color: var(--brand); font-weight: 600; min-width: 150px; }
-.row-weekday { color: var(--muted); font-weight: 400; font-size: 12px; margin-left: 4px; }
-.row-exp {
-  flex: 1;
-  color: var(--muted);
-  font-size: 13px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
 </style>

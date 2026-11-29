@@ -221,6 +221,23 @@ class Review:
     grade: str = "B 良好"                       # 执行评级
     lessons: str = ""                           # 总结与改进
 
+    # —— 当日盘面快照（大盘情绪）——
+    sh_index: str = ""                          # 沪指涨跌 %
+    sz_index: str = ""                          # 深成指涨跌 %
+    cyb_index: str = ""                         # 创业板指涨跌 %
+    kc50_index: str = ""                        # 科创50涨跌 %
+    turnover: str = ""                          # 成交额（亿）
+    turnover_change: str = ""                   # 成交额变化 %
+    up_count: str = ""                          # 上涨家数
+    down_count: str = ""                        # 下跌家数
+    limit_up: str = ""                          # 涨停家数
+    limit_down: str = ""                        # 跌停家数
+    style: str = ""                             # 市场风格
+    leading_sectors: str = ""                   # 领涨板块
+    lagging_sectors: str = ""                   # 领跌板块
+    phase_note: str = ""                        # 阶段判断说明
+    raw_text: str = ""                          # 收评原文（备份）
+
     # —— 涨跌归因（找本质、找根源）——
     move_direction: str = ""                   # 当日方向：大涨 / 大跌 / 震荡 等
     driver: str = ""                           # 核心驱动（谁在领涨/领跌）

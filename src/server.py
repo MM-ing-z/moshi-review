@@ -307,31 +307,35 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json([_to_dict(t) for t in self.store.list_themes()])
             return
         if path == "/api/history":
-            limit = int(qs.get("limit", ["30"])[0] or 30)
-            snaps = self.store.list_snapshots(limit)
-            reviews = self.store.list_reviews(limit)
-            rv = {}
-            for r in reviews:
-                rv[r.trade_date] = r
+            start = qs.get("start", [""])[0]
+            end = qs.get("end", [""])[0]
+            if start and end:
+                reviews = self.store.list_reviews_between(start, end)
+                snaps = {s.trade_date: s for s in self.store.list_snapshots_between(start, end)}
+            else:
+                limit = int(qs.get("limit", ["30"])[0] or 30)
+                snaps = {s.trade_date: s for s in self.store.list_snapshots(limit * 4)}
+                reviews = self.store.list_reviews(limit)
             days = []
-            for s in snaps:
-                r = rv.get(s.trade_date)
+            for r in reviews:
+                s = snaps.get(r.trade_date)
                 days.append({
-                    "trade_date": s.trade_date,
-                    "sh_index": s.sh_index, "sz_index": s.sz_index,
-                    "cyb_index": s.cyb_index, "kc50_index": s.kc50_index,
-                    "turnover": s.turnover,
-                    "turnover_change": s.turnover_change,
-                    "up_count": s.up_count, "down_count": s.down_count,
-                    "limit_up": s.limit_up, "limit_down": s.limit_down,
-                    "style": s.style, "market_phase": s.market_phase,
-                    "phase_note": s.phase_note,
-                    "leading_sectors": s.leading_sectors,
-                    "lagging_sectors": s.lagging_sectors,
-                    "trend_month_segments": s.trend_month_segments,
-                    "trend_week_segments": s.trend_week_segments,
-                    "trend_day_segments": s.trend_day_segments,
-                    "has_review": bool(r),
+                    "trade_date": r.trade_date,
+                    "sh_index": r.sh_index, "sz_index": r.sz_index,
+                    "cyb_index": r.cyb_index, "kc50_index": r.kc50_index,
+                    "turnover": r.turnover,
+                    "turnover_change": r.turnover_change,
+                    "up_count": r.up_count, "down_count": r.down_count,
+                    "limit_up": r.limit_up, "limit_down": r.limit_down,
+                    "style": r.style,
+                    "market_phase": s.market_phase if s else "",
+                    "phase_note": r.phase_note,
+                    "leading_sectors": r.leading_sectors,
+                    "lagging_sectors": r.lagging_sectors,
+                    "trend_month_segments": s.trend_month_segments if s else "",
+                    "trend_week_segments": s.trend_week_segments if s else "",
+                    "trend_day_segments": s.trend_day_segments if s else "",
+                    "has_review": True,
                     "review": {
                         "grade": r.grade, "emotion": r.emotion,
                         "market_context": r.market_context,
@@ -356,8 +360,30 @@ class Handler(BaseHTTPRequestHandler):
                         "next_risk": r.next_risk,
                         "total_position": r.total_position,
                         "completed": r.completed,
-                    } if r else None,
+                    },
                 })
+            for td, s in snaps.items():
+                if any(d["trade_date"] == td for d in days):
+                    continue
+                days.append({
+                    "trade_date": td,
+                    "sh_index": s.sh_index, "sz_index": s.sz_index,
+                    "cyb_index": s.cyb_index, "kc50_index": s.kc50_index,
+                    "turnover": s.turnover,
+                    "turnover_change": s.turnover_change,
+                    "up_count": s.up_count, "down_count": s.down_count,
+                    "limit_up": s.limit_up, "limit_down": s.limit_down,
+                    "style": s.style, "market_phase": s.market_phase,
+                    "phase_note": s.phase_note,
+                    "leading_sectors": s.leading_sectors,
+                    "lagging_sectors": s.lagging_sectors,
+                    "trend_month_segments": s.trend_month_segments,
+                    "trend_week_segments": s.trend_week_segments,
+                    "trend_day_segments": s.trend_day_segments,
+                    "has_review": False,
+                    "review": None,
+                })
+            days.sort(key=lambda d: d["trade_date"], reverse=True)
             self._send_json(days)
             return
         if path == "/api/market-context":
@@ -472,6 +498,21 @@ class Handler(BaseHTTPRequestHandler):
                 emotion=data.get("emotion", "冷静"),
                 grade=data.get("grade", "B 良好"),
                 lessons=data.get("lessons", ""),
+                sh_index=str(data.get("sh_index", "")),
+                sz_index=str(data.get("sz_index", "")),
+                cyb_index=str(data.get("cyb_index", "")),
+                kc50_index=str(data.get("kc50_index", "")),
+                turnover=str(data.get("turnover", "")),
+                turnover_change=str(data.get("turnover_change", "")),
+                up_count=str(data.get("up_count", "")),
+                down_count=str(data.get("down_count", "")),
+                limit_up=str(data.get("limit_up", "")),
+                limit_down=str(data.get("limit_down", "")),
+                style=data.get("style", ""),
+                leading_sectors=data.get("leading_sectors", ""),
+                lagging_sectors=data.get("lagging_sectors", ""),
+                phase_note=data.get("phase_note", ""),
+                raw_text=data.get("raw_text", ""),
                 move_direction=data.get("move_direction", ""),
                 driver=data.get("driver", ""),
                 catalyst=data.get("catalyst", ""),
