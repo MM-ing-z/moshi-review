@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import datetime as _dt
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
@@ -22,7 +23,8 @@ from models import (EXECUTION_GRADES, EMOTIONS, MARKET_PHASES, MARKET_STYLES,
                     LEADER_STATES, EMOTION_STAGES, VERDICTS, ERROR_REASONS,
                     STOCK_ROLES, THEME_VITALITY, LEADER_CRITERIA, THEME_LIFECYCLE,
                     THEME_MARKET_POS, MARKET_ENV, MARKET_ENV_IMPACT,
-                    MarketSnapshot, Pattern, Review, Theme, Trade)
+                    CYCLE_BASIS, CYCLE_CONVICTIONS,
+                    MarketCycle, MarketSnapshot, Pattern, Review, Theme, Trade)
 from store import Store
 from report import write_daily_report, REPORT_DIR
 
@@ -30,6 +32,32 @@ ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WEB_DIR = os.path.join(ROOT_DIR, "web")
 HOST = "127.0.0.1"
 PORT = int(os.environ.get("MOSHI_PORT", "8765"))
+
+
+def _cycle_day_no(start: str, end: str) -> int:
+    """计算从起爆日到目标日的交易日序号（起爆日=第1天，跳过周末）。"""
+    if not start:
+        return 0
+    try:
+        a = _dt.date.fromisoformat(start[:10])
+    except ValueError:
+        return 0
+    if not end:
+        b = _dt.date.today()
+    else:
+        try:
+            b = _dt.date.fromisoformat(end[:10])
+        except ValueError:
+            return 0
+    if b < a:
+        return 0
+    n = 0
+    cur = a
+    while cur <= b:
+        if cur.weekday() < 5:
+            n += 1
+        cur += _dt.timedelta(days=1)
+    return n
 
 
 def _to_dict(obj) -> dict:
@@ -153,6 +181,8 @@ class Handler(BaseHTTPRequestHandler):
                 "ladder_health": ["完整", "断层", "独苗"],
                 "volume_trend": ["放量", "维持", "缩量"],
                 "divergence": ["一致", "分歧", "分歧转一致", "一致转分歧"],
+                "cycle_basis": CYCLE_BASIS,
+                "cycle_convictions": CYCLE_CONVICTIONS,
             })
             return
         if path == "/api/patterns":
@@ -207,6 +237,34 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/themes":
             self._send_json([_to_dict(t) for t in self.store.list_themes()])
+            return
+        if path == "/api/cycles":
+            self._send_json([_to_dict(c) for c in self.store.list_cycles()])
+            return
+        if path == "/api/cycle-at":
+            date = qs.get("date", [""])[0]
+            c = self.store.cycle_at(date) if date else None
+            if not c:
+                self._send_json({})
+                return
+            payload = _to_dict(c)
+            payload["day_no"] = _cycle_day_no(c.start_date, date)
+            payload["total_days"] = _cycle_day_no(c.start_date, c.end_date or "")
+            self._send_json(payload)
+            return
+        if path == "/api/cycle-days":
+            start = qs.get("start", [""])[0]
+            end = qs.get("end", [""])[0] or _dt.date.today().isoformat()
+            if not start:
+                self._send_json({"days": []})
+                return
+            snaps = self.store.list_snapshots_between(start, end)
+            days = []
+            for s in snaps:
+                row = _to_dict(s)
+                row["day_no"] = _cycle_day_no(start, s.trade_date)
+                days.append(row)
+            self._send_json({"days": days})
             return
         if path == "/api/history":
             start = qs.get("start", [""])[0]
@@ -543,6 +601,31 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_json({"ok": True, "id": nid})
             return
 
+        if path == "/api/cycles":
+            start_date = data.get("start_date", "").strip()
+            if not start_date:
+                self._send_json({"error": "起爆日期不能为空"}, 400)
+                return
+            c = MarketCycle(
+                start_date=start_date,
+                end_date=data.get("end_date", ""),
+                basis=data.get("basis", ""),
+                conviction=data.get("conviction", "安心持股"),
+                note=data.get("note", ""),
+                month_note=data.get("month_note", ""),
+                week_note=data.get("week_note", ""),
+                day_note=data.get("day_note", ""),
+            )
+            cid = data.get("id")
+            if cid:
+                c.id = int(cid)
+                self.store.update_cycle(c)
+                self._send_json({"ok": True, "updated": True})
+            else:
+                nid = self.store.add_cycle(c)
+                self._send_json({"ok": True, "id": nid})
+            return
+
         self._send_json({"error": "not found"}, 404)
 
     # ------------------------------------------------------------- DELETE ----
@@ -562,6 +645,10 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 if kind == "themes":
                     n = self.store.delete_theme(int(ident))
+                    self._send_json({"ok": True, "deleted": n})
+                    return
+                if kind == "cycles":
+                    n = self.store.delete_cycle(int(ident))
                     self._send_json({"ok": True, "deleted": n})
                     return
             except ValueError:

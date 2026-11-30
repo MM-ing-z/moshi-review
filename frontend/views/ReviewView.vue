@@ -300,7 +300,7 @@ onUnmounted(() => {
       </div>
     </el-card>
 
-    <TrendPanel v-model="snapshot" :meta="meta" :editable="false" />
+    <TrendPanel :date="tradeDate" :meta="meta" />
 
     <el-card shadow="never" class="content-card">
       <template #header>

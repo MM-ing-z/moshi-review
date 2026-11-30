@@ -11,7 +11,7 @@ import sqlite3
 import threading
 from typing import List, Optional
 
-from models import MarketSnapshot, Pattern, Review, Theme, Trade
+from models import MarketCycle, MarketSnapshot, Pattern, Review, Theme, Trade
 
 DB_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                        "data", "trading.db")
@@ -199,6 +199,21 @@ class Store:
                 updated_at    TEXT
             );
 
+            CREATE TABLE IF NOT EXISTS market_cycles (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                start_date  TEXT NOT NULL,
+                end_date    TEXT,
+                basis       TEXT,
+                conviction  TEXT,
+                note        TEXT,
+                month_note  TEXT,
+                week_note   TEXT,
+                day_note    TEXT,
+                created_at  TEXT,
+                updated_at  TEXT
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_mcycles_start ON market_cycles(start_date);
             CREATE INDEX IF NOT EXISTS idx_trades_date ON trades(trade_date);
             CREATE INDEX IF NOT EXISTS idx_trades_code ON trades(code);
             CREATE INDEX IF NOT EXISTS idx_trades_pattern ON trades(pattern_name);
@@ -816,6 +831,72 @@ class Store:
             market_env=d.get("market_env") or "",
             env_impact=d.get("env_impact") or "",
             created_at=d["created_at"], updated_at=d["updated_at"],
+        )
+
+    # -------------------------------------------------------- 行情周期 ----
+    def add_cycle(self, c: MarketCycle) -> int:
+        now = _now()
+        with self._lock:
+            cur = self.conn.execute(
+                """INSERT INTO market_cycles (start_date, end_date, basis, conviction,
+                   note, month_note, week_note, day_note, created_at, updated_at)
+                   VALUES (?,?,?,?,?,?,?,?,?,?)""",
+                (c.start_date, c.end_date, c.basis, c.conviction, c.note,
+                 c.month_note, c.week_note, c.day_note, now, now),
+            )
+            self.conn.commit()
+            return cur.lastrowid
+
+    def update_cycle(self, c: MarketCycle) -> None:
+        with self._lock:
+            self.conn.execute(
+                """UPDATE market_cycles SET start_date=?, end_date=?, basis=?,
+                   conviction=?, note=?, month_note=?, week_note=?, day_note=?,
+                   updated_at=? WHERE id=?""",
+                (c.start_date, c.end_date, c.basis, c.conviction, c.note,
+                 c.month_note, c.week_note, c.day_note, _now(), c.id),
+            )
+            self.conn.commit()
+
+    def get_cycle(self, cycle_id: int) -> Optional[MarketCycle]:
+        with self._lock:
+            row = self.conn.execute(
+                "SELECT * FROM market_cycles WHERE id=?", (cycle_id,)).fetchone()
+        return self._row_to_cycle(row) if row else None
+
+    def list_cycles(self) -> List[MarketCycle]:
+        with self._lock:
+            rows = self.conn.execute(
+                "SELECT * FROM market_cycles ORDER BY start_date DESC, id DESC").fetchall()
+        return [self._row_to_cycle(r) for r in rows]
+
+    def cycle_at(self, date: str) -> Optional[MarketCycle]:
+        """查询某日期落在哪个行情周期，找不到返回 None。"""
+        with self._lock:
+            row = self.conn.execute(
+                """SELECT * FROM market_cycles
+                   WHERE start_date <= ?
+                     AND (end_date IS NULL OR end_date = '' OR end_date >= ?)
+                   ORDER BY start_date DESC LIMIT 1""",
+                (date, date),
+            ).fetchone()
+        return self._row_to_cycle(row) if row else None
+
+    def delete_cycle(self, cycle_id: int) -> int:
+        with self._lock:
+            cur = self.conn.execute("DELETE FROM market_cycles WHERE id=?", (cycle_id,))
+            self.conn.commit()
+            return cur.rowcount
+
+    @staticmethod
+    def _row_to_cycle(row: sqlite3.Row) -> MarketCycle:
+        d = dict(row)
+        return MarketCycle(
+            id=d["id"], start_date=d["start_date"] or "", end_date=d["end_date"] or "",
+            basis=d["basis"] or "", conviction=d["conviction"] or "",
+            note=d["note"] or "", month_note=d["month_note"] or "",
+            week_note=d["week_note"] or "", day_note=d["day_note"] or "",
+            created_at=d["created_at"] or "", updated_at=d["updated_at"] or "",
         )
 
     def close(self) -> None:

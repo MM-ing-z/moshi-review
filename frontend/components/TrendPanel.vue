@@ -1,465 +1,293 @@
 <script setup>
-import { computed } from 'vue';
-import { Plus, Delete } from '@element-plus/icons-vue';
+import { computed, onMounted, ref, watch } from 'vue';
+import { ElMessage } from 'element-plus';
+import { Edit, Check, Close, Plus } from '@element-plus/icons-vue';
+import { api } from '../api.js';
+import { parseBasis, serializeBasis, todayStr, convictionType } from '../utils/cycle.js';
 
 const props = defineProps({
-  modelValue: { type: Object, required: true },
+  date: { type: String, default: '' },
   meta: { type: Object, required: true },
-  defaults: { type: Object, default: () => ({}) },
-  editable: { type: Boolean, default: true },
 });
-const emit = defineEmits(['update:modelValue']);
 
-const snap = computed(() => props.modelValue);
+const cycle = ref(null);
+const loading = ref(false);
+const saving = ref(false);
+const fetchedDate = ref('');
 
-const LEVELS = [
-  { key: 'month', label: '月线', unit: '最大周期', type: 'month', ph: 'YYYY/MM' },
-  { key: 'week', label: '周线', unit: '中周期', type: 'date', ph: 'YYYY/MM/DD' },
-  { key: 'day', label: '日线', unit: '小周期', type: 'date', ph: 'YYYY/MM/DD' },
-];
+const editing = ref(false);
+const draft = ref(null);
+const dayProgress = ref(null);
 
-const stages = computed(() => props.meta.trend_stages || []);
-const reasons = computed(() => props.meta.trend_reasons || []);
+const basisOptions = computed(() => props.meta.cycle_basis || []);
+const convictionOptions = computed(
+  () => props.meta.cycle_convictions || ['安心持股', '谨慎观察', '准备减仓', '已结束'],
+);
 
-const STAGE_GROUPS = [
-  { key: 'month', label: '月线 · 位置与趋势段' },
-  { key: 'week', label: '周线 · 结构' },
-  { key: 'day', label: '日线 · 节奏与情绪' },
-];
+const targetDate = computed(() => props.date || todayStr());
 
-const REASON_GROUPS = [
-  { key: 'month', label: '长周期 · 宏观与流动性' },
-  { key: 'week', label: '中周期 · 板块与题材轮动' },
-  { key: 'day', label: '短周期 · 个股与消息' },
-];
-
-const MONTH_STAGES = [
-  '低九', '低八', '低七', '低六', '低五', '低四', '低三', '低二', '低一',
-  '寻底盘整', '低位筑底', '筑底完成', '底部抬高',
-  '高一', '高二', '高三', '高四', '高五', '高六', '高七', '高八', '高九',
-  '突破确认', '加速段', '高位钝化', '高位见顶', '顶部构筑',
-  '下降初期', '下降中段', '下降末段', '衰竭段', '止跌信号',
-  '上升中的调整', '回踩确认', '震荡整理',
-];
-
-const WEEK_STAGES = [
-  '周线突破', '周线回踩', '周线加速', '周线破位', '周线反抽', '周线背离',
-  '下降初期', '下降中段', '下降末段', '止跌信号',
-  '突破确认', '回踩确认', '震荡整理', '上升中的调整',
-];
-
-const DAY_STAGES = [
-  '日内加速', '日内分歧', '日内修复', '情绪冰点', '情绪低迷',
-  '情绪修复', '情绪亢奋', '情绪退潮',
-  '量能放大', '量能萎缩', '技术面突破', '技术面破位',
-];
-
-const MONTH_REASONS = [
-  '货币宽松', '货币收紧', '降息预期', '加息预期',
-  '经济复苏', '经济见顶', '经济衰退', '通胀压力', '通缩压力',
-  '汇率波动', '人民币贬值', '人民币升值',
-  '外资流入', '外资流出', '增量资金入场', '存量博弈',
-  '注册制改革', '监管收紧', '救市政策', '国家队护盘',
-  '估值修复', '估值泡沫', '盈利周期见底', '盈利周期见顶',
-  '重大政策利好', '重大政策利空', '行业景气反转', '产业升级',
-  '地缘冲突', '国际关系变化', '美股走弱', '美股走强',
-];
-
-const WEEK_REASONS = [
-  '新题材出现', '旧题材退潮', '主线切换', '板块轮动', '风格切换',
-  '题材接力', '高低切换', '主线发酵', '主线退潮',
-  '板块补涨', '板块分化', '资金分流', '资金回流',
-  '资金流入', '资金撤离', '获利回吐',
-];
-
-const DAY_REASONS = [
-  '龙头带动', '龙头断板', '龙头炸板', '龙头加速',
-  '业绩预期', '业绩暴雷', '消息面利好', '消息面利空',
-  '突发事件', '政策利好', '政策收紧',
-  '获利回吐', '恐慌抛售', '抄底资金', '机构调仓',
-  '技术面突破', '技术面破位', '量能放大', '量能萎缩',
-  '外围市场', '资金流入', '资金撤离',
-];
-
-function stageOptionsFor(key) {
-  const base = { month: MONTH_STAGES, week: WEEK_STAGES, day: DAY_STAGES }[key] || [];
-  const extra = stages.value.filter((s) => !base.includes(s));
-  return [
-    { label: STAGE_GROUPS.find((g) => g.key === key)?.label || '常用', options: base },
-    { label: '其他补充', options: extra },
-  ].filter((g) => g.options.length);
-}
-
-function reasonOptionsFor(key) {
-  const base = { month: MONTH_REASONS, week: WEEK_REASONS, day: DAY_REASONS }[key] || [];
-  const extra = reasons.value.filter((r) => !base.includes(r));
-  return [
-    { label: REASON_GROUPS.find((g) => g.key === key)?.label || '常用', options: base },
-    { label: '其他补充', options: extra },
-  ].filter((g) => g.options.length);
-}
-
-function get(field) {
-  return snap.value[`trend_${field}`] || '';
-}
-
-function set(field, val) {
-  emit('update:modelValue', { ...props.modelValue, [`trend_${field}`]: val });
-}
-
-function domains(key) {
-  const raw = snap.value[`trend_${key}_segments`];
-  if (!raw) return [];
-  try {
-    const arr = JSON.parse(raw);
-    return Array.isArray(arr) ? arr : [];
-  } catch {
-    return [];
-  }
-}
-
-function segments(key) {
-  const segs = domains(key).slice();
-  if (segs.length === 0) {
-    const legacyStage = get(`${key}_stage`);
-    const legacyFrom = get(`${key}_from`);
-    if (legacyStage || legacyFrom) {
-      segs.push({ from: legacyFrom || '', to: '', stage: legacyStage || '', reason: '' });
-    }
-  }
-  return segs;
-}
-
-function saveSegments(key, arr) {
-  set(`${key}_segments`, arr.length ? JSON.stringify(arr) : '');
-}
-
-function addSegment(key) {
-  const arr = domains(key).slice();
-  arr.push({ from: '', to: '', stage: '', reason: '' });
-  saveSegments(key, arr);
-}
-
-function removeSegment(key, idx) {
-  const arr = domains(key).slice();
-  arr.splice(idx, 1);
-  saveSegments(key, arr);
-}
-
-function updateSegment(key, idx, field, val) {
-  const arr = domains(key).slice();
-  arr[idx] = { ...arr[idx], [field]: val || '' };
-  saveSegments(key, arr);
-}
-
-const UP_WORDS = [
-  '上升', '加速', '突破', '回踩确认', '亢奋', '修复', '走高', '反弹',
-  '筑底完成', '底部抬高', '止跌', '见底', '周线突破', '周线回踩', '周线加速',
-  '日内加速', '情绪修复', '突破确认',
-];
-const DOWN_WORDS = [
-  '下降', '衰竭', '破位', '退潮', '冰点', '低迷', '高位钝化', '高位见顶',
-  '顶部构筑', '寻底盘整', '低位筑底', '周线破位', '周线反抽', '周线背离',
-  '日内分歧', '恐慌',
-];
-
-function directionOf(stage) {
-  if (!stage) return '';
-  const ld = stage.match(/^低([一二三四五六七八九])$/);
-  if (ld) {
-    const n = '一二三四五六七八九'.indexOf(ld[1]) + 1;
-    return n >= 5 ? '下降趋势' : '横盘震荡';
-  }
-  const hd = stage.match(/^高([一二三四五六七八九])$/);
-  if (hd) {
-    const n = '一二三四五六七八九'.indexOf(hd[1]) + 1;
-    return n >= 6 ? '下降趋势' : '上升趋势';
-  }
-  if (DOWN_WORDS.some((w) => stage.includes(w))) return '下降趋势';
-  if (UP_WORDS.some((w) => stage.includes(w))) return '上升趋势';
-  return '横盘震荡';
-}
-
-function currentOf(key) {
-  const segs = segments(key);
-  if (!segs.length) return { dir: '', stage: '', duration: '' };
-  const last = segs[segs.length - 1];
+function emptyDraft(start) {
   return {
-    dir: directionOf(last.stage),
-    stage: last.stage || '',
-    duration: durationOf(key, last),
+    id: null,
+    start_date: start || todayStr(),
+    end_date: '',
+    basis: [],
+    conviction: '安心持股',
+    note: '',
+    month_note: '',
+    week_note: '',
+    day_note: '',
   };
 }
 
-function tagType(dir) {
-  if (dir === '上升趋势') return 'danger';
-  if (dir === '下降趋势') return 'success';
-  return 'info';
-}
-
-function arrow(dir) {
-  if (dir === '上升趋势') return '↑';
-  if (dir === '下降趋势') return '↓';
-  return '→';
-}
-
-function segOpen(seg) {
-  return !seg.to;
-}
-
-function rangeText(seg) {
-  const from = seg.from || '未填';
-  const to = seg.to || '至今';
-  return `${from} ~ ${to}`;
-}
-
-function parseDate(s) {
-  if (!s) return null;
-  const d = new Date(`${s}T00:00:00`);
-  return Number.isNaN(d.getTime()) ? null : d;
-}
-
-function isWeekend(d) {
-  const w = d.getDay();
-  return w === 0 || w === 6;
-}
-
-function tradeDaysBetween(from, to) {
-  const a = parseDate(from);
-  if (!a) return 0;
-  const b = parseDate(to) || parseDate(todayStr());
-  if (!b) return 0;
-  if (b < a) return 0;
-  let n = 0;
-  const cur = new Date(a.getTime());
-  while (cur <= b) {
-    if (!isWeekend(cur)) n += 1;
-    cur.setDate(cur.getDate() + 1);
+async function loadCycle() {
+  const d = targetDate.value;
+  if (!d) return;
+  loading.value = true;
+  try {
+    const res = await api.get(`/api/cycle-at?date=${d}`);
+    if (!res || res.error || !res.id) {
+      cycle.value = null;
+      dayProgress.value = null;
+    } else {
+      cycle.value = { ...res, basis: parseBasis(res.basis) };
+      const days = await api.get(
+        `/api/cycle-days?start=${res.start_date}&end=${res.end_date || todayStr()}`,
+      );
+      const list = (days && days.days) || [];
+      dayProgress.value = {
+        recorded: list.length,
+        lastDate: list.length ? list[list.length - 1].trade_date : '',
+        filledToday: list.some((x) => x.trade_date === d),
+      };
+    }
+    fetchedDate.value = d;
+  } finally {
+    loading.value = false;
   }
-  return n;
 }
 
-function todayStr() {
-  const d = new Date();
-  const p = (v) => String(v).padStart(2, '0');
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
-}
-
-function dayDiff(from, to) {
-  if (!from) return 0;
-  return tradeDaysBetween(from, to);
-}
-
-function monthDiff(from, to) {
-  if (!from) return 0;
-  const m = /^(\d{4})-(\d{1,2})/.exec(from);
-  if (!m) return 0;
-  const y1 = Number(m[1]);
-  const mo1 = Number(m[2]);
-  let y2 = new Date().getFullYear();
-  let mo2 = new Date().getMonth() + 1;
-  const t = to ? /^(\d{4})-(\d{1,2})/.exec(to) : null;
-  if (t) {
-    y2 = Number(t[1]);
-    mo2 = Number(t[2]);
+function beginEdit() {
+  if (cycle.value) {
+    draft.value = {
+      ...cycle.value,
+      basis: Array.isArray(cycle.value.basis) ? cycle.value.basis.slice() : [],
+    };
+  } else {
+    draft.value = emptyDraft(fetchedDate.value || targetDate.value);
   }
-  return Math.max(0, (y2 - y1) * 12 + (mo2 - mo1));
+  editing.value = true;
 }
 
-function durationOf(key, seg) {
-  if (!seg || !seg.from) return '';
-  if (key === 'month') {
-    const n = monthDiff(seg.from, seg.to);
-    return n > 0 ? `${n} 个月` : '不足 1 个月';
+function cancelEdit() {
+  editing.value = false;
+  draft.value = null;
+}
+
+async function saveDraft() {
+  if (!draft.value || !draft.value.start_date) {
+    ElMessage.error('请选择起爆日期');
+    return;
   }
-  if (key === 'week') {
-    const d = dayDiff(seg.from, seg.to);
-    const w = Math.floor((d - 1) / 5);
-    return w > 0 ? `${w} 周` : `${d} 天`;
+  saving.value = true;
+  try {
+    const res = await api.post('/api/cycles', {
+      ...draft.value,
+      basis: serializeBasis(draft.value.basis),
+    });
+    if (res.error) {
+      ElMessage.error(res.error);
+      return;
+    }
+    ElMessage.success(draft.value.id ? '已更新周期' : '已新建周期');
+    editing.value = false;
+    draft.value = null;
+    await loadCycle();
+  } finally {
+    saving.value = false;
   }
-  const d = dayDiff(seg.from, seg.to);
-  return `${d} 天`;
+}
+
+watch(targetDate, () => {
+  editing.value = false;
+  draft.value = null;
+  loadCycle();
+});
+
+onMounted(loadCycle);
+
+function levelsOf(c) {
+  if (!c) return [];
+  return [
+    { key: 'month', label: '月线', unit: '大周期', note: c.month_note },
+    { key: 'week', label: '周线', unit: '中周期', note: c.week_note },
+    { key: 'day', label: '日线', unit: '小周期', note: c.day_note },
+  ];
 }
 </script>
 
 <template>
-  <el-card shadow="never" class="trend-card">
+  <el-card v-loading="loading" shadow="never" class="cycle-card">
     <template #header>
       <div class="card-head">
         <span class="card-title">大盘周期位置</span>
         <span class="card-sub">
-          <template v-if="editable">
-            按月 / 周 / 日记录运行区间；每段记起止时间、阶段与原因，「当前」由最后一段自动汇总
-          </template>
-          <template v-else>
-            当前月 / 周 / 日所处位置与驱动原因（只读），如需修改请到「周期分析」页
-          </template>
+          <template v-if="cycle">当前行情周期与运行进度，可直接修改</template>
+          <template v-else>尚未记录行情周期，可在此新建</template>
         </span>
-        <span v-if="!editable" class="card-badge">只读摘要</span>
-      </div>
-    </template>
-
-    <div class="level-list">
-      <div v-for="lv in LEVELS" :key="lv.key" class="level-block">
-        <div class="level-head">
-          <div class="level-label">
-            <span class="lv-name">{{ lv.label }}</span>
-            <el-tag type="primary" size="small" round effect="plain">{{ lv.unit }}</el-tag>
-          </div>
-
-          <div class="level-badge">
-            <template v-if="currentOf(lv.key).stage || currentOf(lv.key).dir">
-              <el-tag
-                v-if="currentOf(lv.key).dir"
-                :type="tagType(currentOf(lv.key).dir)"
-                effect="dark"
-                round
-                size="small"
-              >
-                {{ arrow(currentOf(lv.key).dir) }} {{ currentOf(lv.key).dir }}
-              </el-tag>
-              <el-tag v-if="currentOf(lv.key).stage" type="warning" effect="plain" round size="small">
-                {{ currentOf(lv.key).stage }}
-              </el-tag>
-              <el-tag
-                v-if="currentOf(lv.key).duration"
-                type="info"
-                effect="plain"
-                round
-                size="small"
-              >
-                已持续 {{ currentOf(lv.key).duration }}
-              </el-tag>
-            </template>
-            <el-tag v-else type="info" effect="plain" round size="small">未判断</el-tag>
-          </div>
-
+        <div class="head-actions">
           <el-button
-            v-if="editable"
-            link
+            v-if="!editing && cycle"
+            type="primary"
+            plain
+            size="small"
+            :icon="Edit"
+            @click="beginEdit"
+          >修改</el-button>
+          <el-button
+            v-if="!editing && !cycle"
             type="primary"
             size="small"
             :icon="Plus"
-            @click="addSegment(lv.key)"
-          >
-            新增一段
-          </el-button>
-        </div>
-
-        <div class="seg-area">
-          <div v-if="segments(lv.key).length === 0" class="seg-empty">
-            <template v-if="editable">
-              暂无区间记录。点「新增一段」记录如「上升段 / 调整段」的起止时间、阶段与原因
-            </template>
-            <template v-else>
-              尚未记录{{ lv.label }}周期判断
-            </template>
-          </div>
-
-          <div
-            v-for="(seg, idx) in segments(lv.key)"
-            :key="idx"
-            class="seg-row"
-          >
-            <span class="seg-index">{{ idx + 1 }}</span>
-
-            <template v-if="editable">
-              <el-date-picker
-                :model-value="seg.from"
-                :type="lv.type"
-                :format="lv.ph"
-                :value-format="lv.type === 'month' ? 'YYYY-MM' : 'YYYY-MM-DD'"
-                placeholder="起"
-                size="small"
-                style="width: 138px"
-                @update:model-value="updateSegment(lv.key, idx, 'from', $event)"
-              />
-              <span class="seg-dash">~</span>
-              <el-date-picker
-                :model-value="seg.to"
-                :type="lv.type"
-                :format="lv.ph"
-                :value-format="lv.type === 'month' ? 'YYYY-MM' : 'YYYY-MM-DD'"
-                placeholder="止（空=进行中）"
-                size="small"
-                style="width: 158px"
-                @update:model-value="updateSegment(lv.key, idx, 'to', $event)"
-              />
-              <el-select
-                :model-value="seg.stage"
-                size="small"
-                filterable
-                allow-create
-                default-first-option
-                clearable
-                placeholder="阶段（低几 / 趋势段 / 情绪）"
-                style="width: 200px"
-                @update:model-value="updateSegment(lv.key, idx, 'stage', $event)"
-              >
-                <el-option-group
-                  v-for="g in stageOptionsFor(lv.key)"
-                  :key="g.label"
-                  :label="g.label"
-                >
-                  <el-option v-for="s in g.options" :key="s" :label="s" :value="s" />
-                </el-option-group>
-              </el-select>
-              <el-select
-                :model-value="seg.reason"
-                size="small"
-                filterable
-                allow-create
-                default-first-option
-                clearable
-                placeholder="驱动原因（宏观 / 轮动 / 个股）"
-                style="flex: 1; min-width: 200px"
-                @update:model-value="updateSegment(lv.key, idx, 'reason', $event)"
-              >
-                <el-option-group
-                  v-for="g in reasonOptionsFor(lv.key)"
-                  :key="g.label"
-                  :label="g.label"
-                >
-                  <el-option v-for="r in g.options" :key="r" :label="r" :value="r" />
-                </el-option-group>
-              </el-select>
-              <el-tag v-if="segOpen(seg)" type="success" size="small" effect="plain" round>进行中</el-tag>
-              <span v-if="durationOf(lv.key, seg)" class="seg-duration">
-                {{ durationOf(lv.key, seg) }}
-              </span>
-              <el-button
-                link
-                type="danger"
-                size="small"
-                :icon="Delete"
-                @click="removeSegment(lv.key, idx)"
-              />
-            </template>
-
-            <template v-else>
-              <span class="ro-range">{{ rangeText(seg) }}</span>
-              <span v-if="durationOf(lv.key, seg)" class="ro-duration">
-                {{ durationOf(lv.key, seg) }}
-              </span>
-              <el-tag
-                v-if="seg.stage"
-                :type="tagType(directionOf(seg.stage))"
-                effect="plain"
-                size="small"
-                round
-              >
-                {{ arrow(directionOf(seg.stage)) }} {{ seg.stage }}
-              </el-tag>
-              <span v-else class="ro-muted">阶段未填</span>
-              <span class="ro-reason">
-                <span class="ro-reason-label">驱动</span>
-                {{ seg.reason || '未填' }}
-              </span>
-              <el-tag v-if="segOpen(seg)" type="success" size="small" effect="plain" round>进行中</el-tag>
-            </template>
-          </div>
+            @click="beginEdit"
+          >新建周期</el-button>
         </div>
       </div>
+    </template>
+
+    <div v-if="!editing && cycle" class="overview">
+      <div class="ov-day">
+        <span class="ov-day-num">{{ cycle.day_no }}</span>
+        <span class="ov-day-unit">运行第几天</span>
+      </div>
+      <div class="ov-body">
+        <div class="ov-range">
+          <span class="ov-start">{{ cycle.start_date }}</span>
+          <span class="ov-sep">→</span>
+          <span class="ov-end">{{ cycle.end_date || '至今' }}</span>
+          <el-tag v-if="!cycle.end_date" type="success" effect="plain" round size="small">进行中</el-tag>
+          <el-tag v-else type="info" effect="plain" round size="small">已结束</el-tag>
+          <el-tag :type="convictionType(cycle.conviction)" effect="dark" round size="small">
+            {{ cycle.conviction || '未判断' }}
+          </el-tag>
+          <el-tag type="info" effect="plain" round size="small">本轮总 {{ cycle.total_days }} 个交易日</el-tag>
+        </div>
+        <div v-if="cycle.basis.length" class="ov-basis">
+          <span class="ov-basis-label">底部依据</span>
+          <el-tag
+            v-for="b in cycle.basis"
+            :key="b"
+            type="warning"
+            effect="plain"
+            round
+            size="small"
+            class="basis-tag"
+          >{{ b }}</el-tag>
+        </div>
+        <div v-if="cycle.note" class="ov-note">{{ cycle.note }}</div>
+        <div v-if="dayProgress" class="ov-progress">
+          <span class="ov-progress-label">周期内每日详情</span>
+          <span class="ov-progress-val">已记录 {{ dayProgress.recorded }} 天</span>
+          <span v-if="dayProgress.lastDate" class="ov-progress-date">最近 {{ dayProgress.lastDate }}</span>
+          <el-tag v-if="dayProgress.filledToday" type="success" effect="plain" round size="small">今日已记录</el-tag>
+          <el-tag v-else type="warning" effect="plain" round size="small">今日未记录</el-tag>
+        </div>
+      </div>
+    </div>
+
+    <div v-if="!editing && cycle" class="level-grid">
+      <div v-for="lv in levelsOf(cycle)" :key="lv.key" class="level-tile">
+        <div class="tile-head">
+          <span class="tile-name">{{ lv.label }}</span>
+          <el-tag type="primary" size="small" round effect="plain">{{ lv.unit }}</el-tag>
+        </div>
+        <div class="tile-note">{{ lv.note || '未记录' }}</div>
+      </div>
+    </div>
+
+    <div v-if="editing" class="cycle-editor">
+      <div class="ed-grid">
+        <div class="ed-field">
+          <label>起爆日期</label>
+          <el-date-picker
+            v-model="draft.start_date"
+            type="date"
+            value-format="YYYY-MM-DD"
+            format="YYYY/MM/DD"
+            :clearable="false"
+            style="width: 100%"
+          />
+        </div>
+        <div class="ed-field">
+          <label>结束日期</label>
+          <el-date-picker
+            v-model="draft.end_date"
+            type="date"
+            value-format="YYYY-MM-DD"
+            format="YYYY/MM/DD"
+            clearable
+            placeholder="空 = 仍进行中"
+            style="width: 100%"
+          />
+        </div>
+        <div class="ed-field">
+          <label>持续性判断</label>
+          <el-select v-model="draft.conviction" style="width: 100%">
+            <el-option v-for="o in convictionOptions" :key="o" :label="o" :value="o" />
+          </el-select>
+        </div>
+      </div>
+
+      <div class="ed-field">
+        <label>底部结构依据</label>
+        <el-select
+          v-model="draft.basis"
+          multiple
+          filterable
+          allow-create
+          default-first-option
+          placeholder="选择判定行情持续性的结构依据"
+          style="width: 100%"
+        >
+          <el-option v-for="o in basisOptions" :key="o" :label="o" :value="o" />
+        </el-select>
+      </div>
+
+      <div class="ed-field">
+        <label>节点备注</label>
+        <el-input
+          v-model="draft.note"
+          type="textarea"
+          :rows="2"
+          placeholder="记录关键节点，例如「低点出现日线底部结构，多周期共振，大概率持续」"
+        />
+      </div>
+
+      <div class="ed-grid">
+        <div class="ed-field">
+          <label>月线位置</label>
+          <el-input v-model="draft.month_note" placeholder="大周期所处位置" />
+        </div>
+        <div class="ed-field">
+          <label>周线结构</label>
+          <el-input v-model="draft.week_note" placeholder="中周期结构" />
+        </div>
+        <div class="ed-field">
+          <label>日线节奏</label>
+          <el-input v-model="draft.day_note" placeholder="小周期节奏与情绪" />
+        </div>
+      </div>
+
+      <div class="ed-actions">
+        <el-button size="small" :icon="Close" @click="cancelEdit">取消</el-button>
+        <el-button type="primary" size="small" :icon="Check" :loading="saving" @click="saveDraft">
+          保存周期
+        </el-button>
+      </div>
+    </div>
+
+    <div v-if="!editing && !cycle" class="no-cycle">
+      {{ fetchedDate }} 未落在任何已记录的行情周期内，点击右上角「新建周期」开始记录
     </div>
   </el-card>
 </template>
@@ -468,61 +296,64 @@ function durationOf(key, seg) {
 .card-head { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
 .card-title { font-size: 15px; font-weight: 600; color: var(--text); }
 .card-sub { font-size: 12px; color: var(--muted); }
-.card-badge {
-  font-size: 11px; color: var(--muted);
-  border: 1px solid var(--line); border-radius: 10px;
-  padding: 1px 8px; background: #f5f7fd;
-}
+.head-actions { margin-left: auto; display: flex; gap: 8px; }
 
-.ro-range { font-size: 12px; color: var(--text); font-variant-numeric: tabular-nums; }
-.ro-duration {
-  font-size: 11px; color: #d97706;
-  background: #fff7e6; border-radius: 8px; padding: 1px 8px;
+.overview {
+  display: flex; gap: 18px; align-items: center;
+  padding: 14px 18px;
+  border: 1px solid #dbe4ff; border-radius: 12px;
+  background: linear-gradient(135deg, #f2f6ff 0%, #fbfdff 100%);
+}
+.ov-day {
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  min-width: 112px; padding-right: 18px; border-right: 1px dashed #cdd9f5;
+}
+.ov-day-num {
+  font-size: 46px; font-weight: 800; line-height: 1; color: #2563eb;
   font-variant-numeric: tabular-nums;
+  text-shadow: 0 2px 10px rgba(37, 99, 235, .22);
 }
-.seg-duration { font-size: 11px; color: #d97706; white-space: nowrap; }
-.ro-muted { font-size: 12px; color: var(--muted); }
-.ro-reason { font-size: 12px; color: var(--text); display: flex; align-items: center; gap: 6px; }
-.ro-reason-label {
-  font-size: 11px; color: var(--muted);
-  border: 1px solid var(--line); border-radius: 6px; padding: 0 6px;
+.ov-day-unit { font-size: 12px; color: #4b6bb8; margin-top: 4px; letter-spacing: 1px; }
+.ov-body { display: flex; flex-direction: column; gap: 8px; flex: 1; }
+.ov-range { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.ov-start { font-size: 14px; font-weight: 600; color: var(--text); font-variant-numeric: tabular-nums; }
+.ov-sep { color: var(--muted); }
+.ov-end { font-size: 13px; color: var(--text); font-variant-numeric: tabular-nums; }
+.ov-basis { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.ov-basis-label { font-size: 12px; color: var(--muted); }
+.basis-tag { max-width: 200px; }
+.ov-note { font-size: 12px; color: var(--muted); }
+.ov-progress { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.ov-progress-label { font-size: 12px; color: var(--muted); }
+.ov-progress-val { font-size: 12px; font-weight: 600; color: #2563eb; }
+.ov-progress-date { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+
+.level-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-top: 14px; }
+.level-tile {
+  border: 1px solid var(--line); border-radius: 10px;
+  background: #fcfdff; padding: 10px 14px;
 }
+.tile-head { display: flex; align-items: center; gap: 8px; }
+.tile-name { font-size: 14px; font-weight: 600; color: var(--text); }
+.tile-note { margin-top: 8px; font-size: 12px; color: var(--muted); }
 
-.level-list { display: flex; flex-direction: column; gap: 12px; }
-
-.level-block {
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: #fcfdff;
-  padding: 10px 14px 12px;
-  transition: .15s;
-}
-.level-block:hover { border-color: #bcd0ff; background: #fff; }
-
-.level-head {
+.cycle-editor {
   display: flex;
-  align-items: center;
+  flex-direction: column;
   gap: 12px;
-  flex-wrap: wrap;
+  padding: 4px 2px 2px;
 }
+.ed-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+.ed-field { display: flex; flex-direction: column; gap: 6px; }
+.ed-field label { font-size: 12px; color: var(--muted); }
+.ed-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 2px; }
 
-.level-label { display: flex; align-items: center; gap: 8px; white-space: nowrap; min-width: 112px; }
-.lv-name { font-size: 14px; font-weight: 600; color: var(--text); white-space: nowrap; }
+.no-cycle { font-size: 12px; color: var(--muted); padding: 6px 2px; }
 
-.level-badge { margin-left: auto; display: flex; align-items: center; gap: 8px; }
-
-.seg-area { margin-top: 10px; padding-top: 8px; border-top: 1px dashed var(--line); }
-.seg-empty { font-size: 12px; color: var(--muted); padding: 6px 0 2px; }
-
-.seg-row { display: flex; align-items: center; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
-.seg-index {
-  width: 20px; height: 20px; line-height: 20px; text-align: center;
-  font-size: 11px; color: var(--muted); border-radius: 50%;
-  background: #eef2fb; flex: none;
-}
-.seg-dash { color: var(--muted); font-size: 12px; }
-
-@media (width <= 1200px) {
-  .level-badge { margin-left: 0; }
+@media (width <= 900px) {
+  .overview { flex-direction: column; align-items: stretch; }
+  .ov-day { border-right: none; border-bottom: 1px dashed #cdd9f5; padding: 0 0 12px; min-width: 0; }
+  .level-grid { grid-template-columns: 1fr; }
+  .ed-grid { grid-template-columns: 1fr; }
 }
 </style>

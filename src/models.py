@@ -40,6 +40,15 @@ MARKET_PHASES = [
 # 多级别趋势判断：方向
 TREND_LEVELS = ["上升趋势", "下降趋势", "横盘震荡"]
 
+# 行情周期：底部结构依据（判断一段行情能否持续的根基）
+CYCLE_BASIS = [
+    "日线底部结构", "周期协调性", "指数协调性", "单日大阳确定性",
+    "量能配合", "情绪冰点反转", "政策催化", "龙头带动",
+]
+
+# 行情周期：持续性判断（决定持股还是减仓）
+CYCLE_CONVICTIONS = ["安心持股", "谨慎观察", "准备减仓", "已结束"]
+
 # 多级别趋势判断：运行阶段（可自由填写）
 # 按 月/周/日 三级分别给出阶段语言：月线看位置(低几/高几)与趋势段，周线看结构，日线看节奏
 TREND_STAGES = [
@@ -391,6 +400,32 @@ class Theme:
     volume_trend: str = ""                     # 量能趋势：放量/维持/缩量
     divergence: str = ""                       # 分歧转一致情况
     vitality_note: str = ""                    # 延续性判断说明
+
+    id: Optional[int] = None
+    created_at: str = ""
+    updated_at: str = ""
+
+
+# ------------------------------------------------------------ 行情周期 ----
+@dataclass
+class MarketCycle:
+    """一段行情周期：从起爆日（第 1 天）开始，记录到何时结束。
+
+    一条记录就是一个完整周期，通过开区间 end_date 表示尚未结束。
+    「运行第几天」由起爆日与查询日自动推算，不单独存。
+    底部的结构依据决定这段行情能否持续，是判断能否安心持股的核心。
+    """
+
+    start_date: str                            # 起爆日期（= 运行第 1 天）YYYY-MM-DD
+    end_date: str = ""                         # 结束日期，空=进行中
+
+    basis: str = ""                            # 底部依据 JSON 数组（见 CYCLE_BASIS）
+    conviction: str = "安心持股"               # 持续性判断（见 CYCLE_CONVICTIONS）
+    note: str = ""                             # 节点备注（关键节点说明）
+
+    month_note: str = ""                       # 月线级别的位置说明
+    week_note: str = ""                        # 周线级别的结构说明
+    day_note: str = ""                         # 日线级别的节奏说明
 
     id: Optional[int] = None
     created_at: str = ""
