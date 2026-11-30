@@ -25,8 +25,10 @@ class Store:
     def __init__(self, db_path: str = DB_PATH):
         os.makedirs(os.path.dirname(db_path), exist_ok=True)
         self.db_path = db_path
-        self.conn = sqlite3.connect(db_path, check_same_thread=False)
+        self.conn = sqlite3.connect(db_path, check_same_thread=False, timeout=10)
         self.conn.row_factory = sqlite3.Row
+        self.conn.execute("PRAGMA journal_mode=WAL")
+        self.conn.execute("PRAGMA synchronous=NORMAL")
         self._lock = threading.RLock()
         self._init_schema()
 
@@ -196,6 +198,10 @@ class Store:
                 created_at    TEXT,
                 updated_at    TEXT
             );
+
+            CREATE INDEX IF NOT EXISTS idx_trades_date ON trades(trade_date);
+            CREATE INDEX IF NOT EXISTS idx_trades_code ON trades(code);
+            CREATE INDEX IF NOT EXISTS idx_trades_pattern ON trades(pattern_name);
             """
         )
         self.conn.commit()
